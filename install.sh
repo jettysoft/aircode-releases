@@ -10,10 +10,15 @@ if (set -o pipefail 2>/dev/null); then
   set -o pipefail
 fi
 
-# Where official release binaries live.
+# Where release binaries live. These variables mirror
+# `install_channel::RELEASE_HOST` / `RELEASE_REPO` in the Rust source and the
+# `releaseHost` / `releaseRepo` variables in azure-pipelines.yml.
 RELEASE_HOST="${AIRCODE_RELEASE_HOST:-https://github.com}"
 REPO="${AIRCODE_RELEASE_REPO:-jettysoft/aircode-releases}"
-RELEASE_METADATA_BASE="${AIRCODE_RELEASE_METADATA_BASE:-https://aircode.sh/releases}"
+RELEASE_METADATA_BASE="${AIRCODE_RELEASE_METADATA_BASE:-}"
+# Optional source-build fallback for internal/dev environments. Public install
+# paths use prebuilt release assets and do not embed a private source URL.
+SOURCE_REPO_URL="${AIRCODE_SOURCE_REPO_URL:-}"
 IS_WINDOWS=false
 IS_TERMUX=false
 INSTALL_STAGE="startup"
@@ -140,6 +145,7 @@ case "$OS" in
         "  Options:" \
         "    - use a glibc-based image (debian, ubuntu, fedora, ...)" \
         "    - on Alpine: apk add gcompat   (unsupported, may still fail)" \
+        "    - build from source by setting AIRCODE_SOURCE_REPO_URL to a repo you can access" \
         "" \
         "  Set AIRCODE_SKIP_LIBC_CHECK=1 to install anyway.")"
     fi
@@ -193,25 +199,27 @@ else
 fi
 
 # Prefer GitHub's stable redirect when it is reachable so publication changes
-# are visible immediately. aircode.sh keeps a static copy of the latest published
-# tag as an independent fallback for GitHub outages, blocks, and shared-network
-# throttling. Neither path uses the rate-limited unauthenticated GitHub API.
+# are visible immediately. AIRCODE_RELEASE_METADATA_BASE is an optional
+# explicitly configured fallback for self-hosted mirrors.
 INSTALL_STAGE="release_lookup"
 VERSION="${AIRCODE_VERSION:-}"
 if [ -z "$VERSION" ]; then
-  METADATA_VERSION=$(curl -fsSL --retry 2 --connect-timeout 10 \
-    "$RELEASE_METADATA_BASE/latest/version" 2>/dev/null | tr -d '\r\n' || true)
   LATEST_RELEASE_URL=$(curl -fsSIL --retry 2 --connect-timeout 10 \
     -o /dev/null -w '%{url_effective}' "${RELEASE_HOST%/}/$REPO/releases/latest" 2>/dev/null || true)
   case "$LATEST_RELEASE_URL" in
     */releases/tag/*) GITHUB_VERSION="${LATEST_RELEASE_URL##*/}" ;;
     *) GITHUB_VERSION="" ;;
   esac
+  METADATA_VERSION=""
+  if [ -n "$RELEASE_METADATA_BASE" ]; then
+    METADATA_VERSION=$(curl -fsSL --retry 2 --connect-timeout 10 \
+      "$RELEASE_METADATA_BASE/latest/version" 2>/dev/null | tr -d '\r\n' || true)
+  fi
   if valid_release_tag "$GITHUB_VERSION"; then
     VERSION="$GITHUB_VERSION"
   elif valid_release_tag "$METADATA_VERSION"; then
     VERSION="$METADATA_VERSION"
-    info "GitHub release lookup unavailable; using cached aircode.sh metadata ($VERSION)."
+    info "GitHub release lookup unavailable; using configured release metadata ($VERSION)."
   fi
 fi
 valid_release_tag "$VERSION" || err "Failed to determine latest version"
@@ -252,8 +260,11 @@ tmpdir=$(mktemp -d)
 INSTALL_STAGE="artifact_download"
 download_mode=""
 downloaded_asset=""
-DOWNLOAD_BASES=$(curl -fsSL --retry 2 --connect-timeout 10 \
-  "$RELEASE_METADATA_BASE/$VERSION/download-bases" 2>/dev/null || true)
+DOWNLOAD_BASES=""
+if [ -n "$RELEASE_METADATA_BASE" ]; then
+  DOWNLOAD_BASES=$(curl -fsSL --retry 2 --connect-timeout 10 \
+    "$RELEASE_METADATA_BASE/$VERSION/download-bases" 2>/dev/null || true)
+fi
 DOWNLOAD_BASES=$(printf '%s\n%s\n' "$DOWNLOAD_BASES" "$GITHUB_RELEASE_BASE" |
   awk '/^https:\/\/[^[:space:]]+$/ && !seen[$0]++')
 
@@ -280,10 +291,10 @@ done
 # cause. The overwhelmingly common reason is that the release exists but this
 # architecture's asset does not (a partially-published release, or a build that
 # failed for one target), so name the exact URL that 404'd.
-if [ -z "$download_mode" ]; then
-  # No asset. Refuse here rather than continuing into the install stage with an
-  # empty payload, which produced a launcher pointing at a binary that was never
-  # fetched.
+if [ -z "$download_mode" ] && ! { command -v git >/dev/null 2>&1 && command -v cargo >/dev/null 2>&1; }; then
+  # No asset, and no toolchain to fall back to a source build. Refuse here
+  # rather than continuing into the install stage with an empty payload, which
+  # produced a launcher pointing at a binary that was never fetched.
   probe_url="${GITHUB_RELEASE_BASE%/}/$ARTIFACT.tar.gz"
   # No -f here on purpose: -f makes curl exit non-zero on 404, which would
   # trigger the fallback and concatenate into a nonsense code like "404000".
@@ -313,6 +324,11 @@ if [ -z "$download_mode" ]; then
     printf '\nOther install options:\n'
     printf '  npm install -g @jettysoft/aircode\n'
     printf '  brew install jettysoft/aircode/aircode\n'
+    if [ -n "$SOURCE_REPO_URL" ]; then
+      printf '  build from source (needs git + cargo): %s\n' "$SOURCE_REPO_URL"
+    else
+      printf '  build from source by setting AIRCODE_SOURCE_REPO_URL to a repo you can access\n'
+    fi
   } >&2
   err "No installable asset for $ARTIFACT at $VERSION"
 fi
@@ -320,9 +336,13 @@ fi
 if [ -n "$download_mode" ]; then
   INSTALL_STAGE="artifact_verification"
   EXPECTED_SHA256=""
-  for checksum_url in \
-    "$RELEASE_METADATA_BASE/$VERSION/SHA256SUMS" \
-    "$GITHUB_RELEASE_BASE/SHA256SUMS"; do
+  checksum_urls="$GITHUB_RELEASE_BASE/SHA256SUMS"
+  if [ -n "$RELEASE_METADATA_BASE" ]; then
+    checksum_urls="$checksum_urls
+$RELEASE_METADATA_BASE/$VERSION/SHA256SUMS"
+  fi
+  while IFS= read -r checksum_url; do
+    [ -n "$checksum_url" ] || continue
     CHECKSUMS=$(curl -fsSL --retry 2 --connect-timeout 10 \
       "$checksum_url" 2>/dev/null || true)
     EXPECTED_SHA256=$(printf '%s\n' "$CHECKSUMS" |
@@ -331,7 +351,9 @@ if [ -n "$download_mode" ]; then
       break
     fi
     EXPECTED_SHA256=""
-  done
+  done <<EOF
+$checksum_urls
+EOF
   printf '%s' "$EXPECTED_SHA256" | grep -Eq '^[0-9a-f]{64}$' \
     || err "Could not find a trusted SHA-256 checksum for $downloaded_asset in $VERSION"
   ACTUAL_SHA256=$(sha256_file "$tmpdir/aircode.download") \
@@ -360,7 +382,21 @@ if [ "$download_mode" = "tar" ]; then
 elif [ "$download_mode" = "bin" ]; then
   mv "$tmpdir/aircode.download" "$dest_version_dir/$bin_name"
 else
-  err "No prebuilt asset was downloaded for $ARTIFACT at $VERSION"
+  [ -n "$SOURCE_REPO_URL" ] \
+    || err "No prebuilt asset found for $ARTIFACT in $VERSION, and AIRCODE_SOURCE_REPO_URL is not set"
+  info "No prebuilt asset found for $ARTIFACT in $VERSION; building from source..."
+  command -v git >/dev/null 2>&1 || err "git is required to build from source"
+  command -v cargo >/dev/null 2>&1 || err "cargo is required to build from source"
+
+  src_dir="$tmpdir/aircode-src"
+  git clone --depth 1 --branch "$VERSION" "$SOURCE_REPO_URL" "$src_dir" \
+    || err "Failed to clone aircode source at $VERSION from $SOURCE_REPO_URL"
+  cargo build --release --manifest-path "$src_dir/Cargo.toml" \
+    || err "cargo build failed while building aircode from source"
+
+  src_bin="$src_dir/target/release/$bin_name"
+  [ -f "$src_bin" ] || err "Built binary not found at $src_bin"
+  cp "$src_bin" "$dest_version_dir/$bin_name"
 fi
 
 chmod +x "$dest_version_dir/$bin_name" 2>/dev/null || true
