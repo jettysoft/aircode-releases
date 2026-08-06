@@ -1,0 +1,70 @@
+# AirCode Releases
+
+<div align="center">
+
+**AirCode is a fast terminal-first AI coding agent for developers who work across real codebases, terminals, tools, and multiple sessions.**
+
+Install once, run with:
+
+```bash
+aircode
+```
+
+</div>
+
+## Install
+
+### macOS and Linux
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jettysoft/aircode-releases/main/install.sh | sh
+```
+
+### npm
+
+```bash
+npm install -g @jettysoft/aircode
+```
+
+### Homebrew
+
+```bash
+brew install jettysoft/aircode/aircode
+```
+
+## What Is AirCode?
+
+AirCode is a native coding-agent runtime built for serious development work. It brings AI assistance into the terminal, where it can understand your project, edit files, run commands, inspect output, and help move work from idea to implementation.
+
+It is designed for:
+
+- working inside real repositories
+- fast terminal-based coding workflows
+- multi-step implementation tasks
+- agent-assisted debugging and refactoring
+- coordinating longer-running development sessions
+- using AI without leaving the developer environment
+
+## Supported Platforms
+
+Current public release assets:
+
+| Platform | Asset |
+| --- | --- |
+| macOS Apple Silicon | aircode-macos-aarch64.tar.gz |
+| macOS Intel | aircode-macos-x86_64.tar.gz |
+| Linux x64 | aircode-linux-x86_64.tar.gz |
+
+Windows and Linux ARM64 support are planned for a later release lane.
+
+## Verification
+
+Each release includes SHA256SUMS so downloaded assets can be verified.
+
+Release assets are available from the Releases page.
+
+## About This Repository
+
+This repository hosts official AirCode release artifacts, installer scripts, checksums, and package-manager distribution assets.
+
+It is not intended for issue tracking or source browsing.
