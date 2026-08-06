@@ -32,6 +32,16 @@ npm install -g @jettysoft/aircode
 brew install jettysoft/aircode/aircode
 ```
 
+## Uninstall
+
+Remove installed binaries while keeping config, auth, sessions, and logs:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/jettysoft/aircode-releases/main/uninstall.sh | bash -s -- --yes
+```
+
+Use `--purge --yes` for a full wipe.
+
 ## What Is AirCode?
 
 AirCode is a native coding-agent runtime built for serious development work. It brings AI assistance into the terminal, where it can understand your project, edit files, run commands, inspect output, and help move work from idea to implementation.
