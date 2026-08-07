@@ -32,6 +32,16 @@ npm install -g @jettysoft/aircode
 brew install jettysoft/aircode/aircode
 ```
 
+If Homebrew stops with an Apple Command Line Tools (CLT) error, the AirCode
+download may already be verified but Homebrew cannot finish linking the
+formula. You can either use the install script above, or repair CLT and retry:
+
+```bash
+sudo rm -rf /Library/Developer/CommandLineTools
+sudo xcode-select --install
+brew install jettysoft/aircode/aircode
+```
+
 ## Uninstall
 
 Remove installed binaries while keeping config, auth, sessions, and logs:
