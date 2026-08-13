@@ -14,22 +14,31 @@ aircode
 
 ## Install
 
+The installer detects your operating system and CPU architecture, downloads the
+matching release asset, verifies the checksum, and adds `aircode` to your PATH.
+
 ### macOS and Linux
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/jettysoft/aircode-releases/main/install.sh | sh
 ```
 
-### npm
+### Windows PowerShell
 
-```bash
-npm install -g @jettysoft/aircode
+```powershell
+irm https://raw.githubusercontent.com/jettysoft/aircode-releases/main/install.ps1 | iex
 ```
 
 ### Homebrew
 
 ```bash
 brew install jettysoft/aircode/aircode
+```
+
+### npm
+
+```bash
+npm install -g @jettysoft/aircode
 ```
 
 If Homebrew stops with an Apple Command Line Tools (CLT) error, the AirCode
@@ -51,6 +60,12 @@ curl -fsSL https://raw.githubusercontent.com/jettysoft/aircode-releases/main/uni
 ```
 
 Use `--purge --yes` for a full wipe.
+
+On Windows PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/jettysoft/aircode-releases/main/uninstall.ps1 | iex
+```
 
 ## What Is AirCode?
 
@@ -74,8 +89,9 @@ Current public release assets:
 | macOS Apple Silicon | aircode-macos-aarch64.tar.gz |
 | macOS Intel | aircode-macos-x86_64.tar.gz |
 | Linux x64 | aircode-linux-x86_64.tar.gz |
+| Windows x64 | aircode-windows-x86_64.tar.gz |
 
-Windows and Linux ARM64 support are planned for a later release lane.
+Windows ARM64 and Linux ARM64 support are planned for a later release lane.
 
 ## Verification
 
