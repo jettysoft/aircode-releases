@@ -335,27 +335,87 @@ fi
 
 if [ -n "$download_mode" ]; then
   INSTALL_STAGE="artifact_verification"
-  EXPECTED_SHA256=""
-  checksum_urls="$GITHUB_RELEASE_BASE/SHA256SUMS"
-  if [ -n "$RELEASE_METADATA_BASE" ]; then
-    checksum_urls="$checksum_urls
-$RELEASE_METADATA_BASE/$VERSION/SHA256SUMS"
+  # A release is installed only when its SHA256SUMS carries a signature by the
+  # AirCode release key (SHA256SUMS.sig, RSA PKCS#1 v1.5 over SHA-256 — what
+  # `openssl dgst -sha256 -sign` produces). The sums come from the same host as
+  # the binary, so on their own they only prove the download was not
+  # corrupted; the signature proves the release owner published them. The
+  # sums and the signature must come from the SAME base, and the signature is
+  # checked on the file's exact bytes (never a variable: command substitution
+  # strips the trailing newline the signature covers).
+  command -v openssl >/dev/null 2>&1 \
+    || err "openssl is required to verify the release signature"
+  signing_pub="$tmpdir/aircode-release.pub.pem"
+  if [ -n "${AIRCODE_INSTALL_SIGNING_PUBLIC_KEY_FILE:-}" ]; then
+    # Test-only: the installer's own test harness signs its mock release with
+    # a throwaway key (scripts/test_install_conversion.sh). Nothing else
+    # should set this; the aircode binary has no such override.
+    cp "$AIRCODE_INSTALL_SIGNING_PUBLIC_KEY_FILE" "$signing_pub" \
+      || err "Cannot read AIRCODE_INSTALL_SIGNING_PUBLIC_KEY_FILE"
+  else
+    # Same key as crates/aircode-app-core/src/update.rs and
+    # scripts/release-signing-public.pem. See docs/release-signing.md.
+    cat > "$signing_pub" <<'PUBKEY'
+-----BEGIN PUBLIC KEY-----
+MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAzS08yhjTG/29iUor7FHs
+GzS3ZG6uMDLyN53Bge6KkVteIDoLoM+RU8TcV7P9Twg9u2eBM2wkYGkyLmSDk186
+PrqWcq+QC7tkA/nQV1a7hgQrxK9P6nAMHxCvWb3LfTQOD2BzM79JiGHZKc8QitN0
+s6HRWEAHQAkzx4u0wVlAA9s2ySs9Sjr/2zRIRixHu/Sk1PDoqJE0gp+h+R2WYNVT
+N44LzSHfKagcbajF7Rp7D7HWoGb1JmWYG44z9Use8Hjw2O7+CzMb3LjCQJaJL6YH
+hGx9xndkjoPsLS81js7rRd6IENZjcPC6qiRU6pGkdq3URQIpxEr8IMP9h3esnU95
+RwtNbv4kQy+8tMByscGhViYtFfGAcVPFbdSUvcZPkFXCCyexQpdRxJYiyivumY4g
+AU9CpabqEQ/9vgufDF2KoYD8Rj5rVh8KxSH3/GlhVB3XFmlUirneaBdBCING2klR
+xN0cyMzIaIx2h46LS0FE2GfhcLK7KHDzQfrynNc3fBt5AgMBAAE=
+-----END PUBLIC KEY-----
+PUBKEY
   fi
-  while IFS= read -r checksum_url; do
-    [ -n "$checksum_url" ] || continue
-    CHECKSUMS=$(curl -fsSL --retry 2 --connect-timeout 10 \
-      "$checksum_url" 2>/dev/null || true)
-    EXPECTED_SHA256=$(printf '%s\n' "$CHECKSUMS" |
-      awk -v asset="$downloaded_asset" '$2 == asset || $2 == "*" asset { print tolower($1); exit }')
-    if printf '%s' "$EXPECTED_SHA256" | grep -Eq '^[0-9a-f]{64}$'; then
+  EXPECTED_SHA256=""
+  sums_seen=0
+  signature_seen=0
+  signature_failed=0
+  # GitHub first; an explicitly configured metadata mirror second (release
+  # hardening: no implicit public metadata host).
+  sums_bases="$GITHUB_RELEASE_BASE"
+  if [ -n "$RELEASE_METADATA_BASE" ]; then
+    sums_bases="$sums_bases
+$RELEASE_METADATA_BASE/$VERSION"
+  fi
+  while IFS= read -r sums_base; do
+    [ -n "$sums_base" ] || continue
+    rm -f "$tmpdir/SHA256SUMS" "$tmpdir/SHA256SUMS.sig"
+    curl -fsSL --retry 2 --connect-timeout 10 \
+      "${sums_base%/}/SHA256SUMS" -o "$tmpdir/SHA256SUMS" 2>/dev/null || continue
+    [ -s "$tmpdir/SHA256SUMS" ] || continue
+    candidate=$(awk -v asset="$downloaded_asset" \
+      '$2 == asset || $2 == "*" asset { print tolower($1); exit }' "$tmpdir/SHA256SUMS")
+    # An HTML fallback page or a sums file without this asset is not this
+    # base's answer; the next base may still have the real file.
+    printf '%s' "$candidate" | grep -Eq '^[0-9a-f]{64}$' || continue
+    sums_seen=1
+    curl -fsSL --retry 2 --connect-timeout 10 \
+      "${sums_base%/}/SHA256SUMS.sig" -o "$tmpdir/SHA256SUMS.sig" 2>/dev/null || continue
+    [ -s "$tmpdir/SHA256SUMS.sig" ] || continue
+    signature_seen=1
+    if openssl dgst -sha256 -verify "$signing_pub" -signature "$tmpdir/SHA256SUMS.sig" \
+      "$tmpdir/SHA256SUMS" >/dev/null 2>&1; then
+      EXPECTED_SHA256="$candidate"
       break
     fi
-    EXPECTED_SHA256=""
+    signature_failed=1
   done <<EOF
-$checksum_urls
+$sums_bases
 EOF
-  printf '%s' "$EXPECTED_SHA256" | grep -Eq '^[0-9a-f]{64}$' \
-    || err "Could not find a trusted SHA-256 checksum for $downloaded_asset in $VERSION"
+  if [ -z "$EXPECTED_SHA256" ]; then
+    if [ "$signature_failed" = 1 ]; then
+      err "Release signature verification failed for $VERSION; refusing to install"
+    elif [ "$sums_seen" = 0 ]; then
+      err "Could not find a trusted SHA-256 checksum for $downloaded_asset in $VERSION"
+    elif [ "$signature_seen" = 0 ]; then
+      err "Release $VERSION is not signed by the AirCode release key (no SHA256SUMS.sig); AirCode installs signed releases only"
+    fi
+    err "Release signature verification failed for $VERSION; refusing to install"
+  fi
+  info "Verified release signature: SHA256SUMS for $VERSION"
   ACTUAL_SHA256=$(sha256_file "$tmpdir/aircode.download") \
     || err "sha256sum, shasum, or openssl is required to verify the download"
   [ "$ACTUAL_SHA256" = "$EXPECTED_SHA256" ] \
