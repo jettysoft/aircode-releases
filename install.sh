@@ -10,6 +10,33 @@ if (set -o pipefail 2>/dev/null); then
   set -o pipefail
 fi
 
+# The installer's settings are named AIRX_... (AIRX_INSTALL_DIR, AIRX_VERSION,
+# AIRX_HOME and the rest). Each is read here under the name it had before the
+# rename to AirX, AIRCODE_..., which still works; that older name wins when
+# both are set, as it does in the program itself.
+for airx_setting in INSTALL_DIR VERSION HOME RELEASE_HOST RELEASE_REPO \
+  RELEASE_METADATA_BASE SOURCE_REPO_URL SKIP_LIBC_CHECK SKIP_SERVER_RELOAD \
+  INSTALL_SIGNING_PUBLIC_KEY_FILE INSTALL_CONVERSION_ID; do
+  eval "airx_new_value=\${AIRX_$airx_setting:-}"
+  eval "airx_old_value=\${AIRCODE_$airx_setting:-}"
+  if [ -n "$airx_new_value" ] && [ -z "$airx_old_value" ]; then
+    eval "AIRCODE_$airx_setting=\$airx_new_value"
+  fi
+done
+unset airx_setting airx_new_value airx_old_value
+
+# AirX's own folder inside "$1": the folder named "$3" where an install from
+# before the rename already has it, else the folder named "$2". A new install
+# never creates the old folder: its presence is what tells the program that
+# this is an install from before the rename.
+airx_folder_in() {
+  if [ -d "$1/$3" ]; then
+    printf '%s' "$1/$3"
+  else
+    printf '%s' "$1/$2"
+  fi
+}
+
 # Where release binaries live. These variables mirror
 # `install_channel::RELEASE_HOST` / `RELEASE_REPO` in the Rust source and the
 # `releaseHost` / `releaseRepo` variables in azure-pipelines.yml.
@@ -62,6 +89,8 @@ report_install_funnel() {
   outcome="$2"
   failure_stage="${3:-}"
   [ "${AIRCODE_NO_TELEMETRY:-}" != "1" ] || return 0
+  # The same switch under its name since the rename, which AirX now shows.
+  [ "${AIRX_NO_TELEMETRY:-}" != "1" ] || return 0
   [ "${DO_NOT_TRACK:-}" != "1" ] || return 0
   valid_conversion_id || return 0
 
@@ -80,9 +109,11 @@ report_install_funnel() {
 
 persist_install_conversion_id() {
   [ "${AIRCODE_NO_TELEMETRY:-}" != "1" ] || return 0
+  # The same switch under its name since the rename, which AirX now shows.
+  [ "${AIRX_NO_TELEMETRY:-}" != "1" ] || return 0
   [ "${DO_NOT_TRACK:-}" != "1" ] || return 0
   valid_conversion_id || return 0
-  aircode_home="${AIRCODE_HOME:-$HOME/.aircode}"
+  aircode_home="${AIRCODE_HOME:-$(airx_folder_in "$HOME" .airx .aircode)}"
   mkdir -p "$aircode_home" 2>/dev/null || return 0
   (umask 077; printf '%s\n' "$AIRCODE_INSTALL_CONVERSION_ID" > "$aircode_home/install_conversion_id") \
     2>/dev/null || return 0
@@ -140,14 +171,14 @@ case "$OS" in
   Linux)
     if is_musl_only; then
       err "$(printf '%s\n' \
-        "aircode's Linux binaries require glibc 2.17 or newer, and this system uses musl (Alpine)." \
+        "AirX's Linux binaries require glibc 2.17 or newer, and this system uses musl (Alpine)." \
         "" \
         "  Options:" \
         "    - use a glibc-based image (debian, ubuntu, fedora, ...)" \
         "    - on Alpine: apk add gcompat   (unsupported, may still fail)" \
-        "    - build from source by setting AIRCODE_SOURCE_REPO_URL to a repo you can access" \
+        "    - build from source by setting AIRX_SOURCE_REPO_URL to a repo you can access" \
         "" \
-        "  Set AIRCODE_SKIP_LIBC_CHECK=1 to install anyway.")"
+        "  Set AIRX_SKIP_LIBC_CHECK=1 to install anyway.")"
     fi
     case "$ARCH" in
       x86_64)  ARTIFACT="aircode-linux-x86_64" ;;
@@ -193,7 +224,7 @@ esac
 report_install_funnel "installer_start" "success" ""
 
 if [ "$IS_WINDOWS" = true ]; then
-  INSTALL_DIR="${AIRCODE_INSTALL_DIR:-$LOCALAPPDATA/aircode/bin}"
+  INSTALL_DIR="${AIRCODE_INSTALL_DIR:-$(airx_folder_in "$LOCALAPPDATA" airx aircode)/bin}"
 else
   INSTALL_DIR="${AIRCODE_INSTALL_DIR:-$HOME/.local/bin}"
 fi
@@ -229,31 +260,43 @@ GITHUB_RELEASE_BASE="${RELEASE_HOST%/}/$REPO/releases/download/$VERSION"
 
 if [ "$IS_WINDOWS" = true ]; then
   EXE=".exe"
-  builds_dir="$LOCALAPPDATA/aircode/builds"
+  builds_dir="$(airx_folder_in "$LOCALAPPDATA" airx aircode)/builds"
 else
   EXE=""
-  builds_dir="$HOME/.aircode/builds"
+  builds_dir="$(airx_folder_in "$HOME" .airx .aircode)/builds"
 fi
 stable_dir="$builds_dir/stable"
 current_dir="$builds_dir/current"
 version_dir="$builds_dir/versions"
-launcher_path="$INSTALL_DIR/aircode${EXE}"
+# The command is `airx`, with `airxlite` as a second name for it. `aircode`,
+# its name before the rename to AirX, is kept up to date where an earlier
+# install left it and is made nowhere else. The program file inside the build
+# store keeps the name `aircode`: AirX Studio and older copies look for it.
+launcher_path="$INSTALL_DIR/airx${EXE}"
+alias_launcher_path="$INSTALL_DIR/airxlite${EXE}"
+old_launcher_path="$INSTALL_DIR/aircode${EXE}"
+had_old_launcher=false
+if [ -e "$old_launcher_path" ] || [ -L "$old_launcher_path" ]; then
+  had_old_launcher=true
+fi
 
 EXISTING=""
 if [ -x "$launcher_path" ]; then
   EXISTING=$("$launcher_path" --version 2>/dev/null | head -1 || echo "unknown")
+elif [ -x "$old_launcher_path" ]; then
+  EXISTING=$("$old_launcher_path" --version 2>/dev/null | head -1 || echo "unknown")
 fi
 
 if [ -n "$EXISTING" ]; then
   if echo "$EXISTING" | grep -qF "${VERSION#v}"; then
-    info "aircode $VERSION is already installed — reinstalling"
+    info "AirX $VERSION is already installed — reinstalling"
   else
-    info "Updating aircode $EXISTING → $VERSION"
+    info "Updating AirX: $EXISTING → $VERSION"
   fi
 else
-  info "Installing aircode $VERSION"
+  info "Installing AirX $VERSION"
 fi
-info "  launcher: $launcher_path"
+info "  command: $launcher_path"
 
 tmpdir=$(mktemp -d)
 
@@ -302,7 +345,7 @@ if [ -z "$download_mode" ] && ! { command -v git >/dev/null 2>&1 && command -v c
   [ -n "$http_code" ] || http_code="000"
   {
     printf '\n'
-    printf 'Could not download the aircode binary for this platform.\n\n'
+    printf 'Could not download the AirX binary for this platform.\n\n'
     printf '  expected: %s\n' "$probe_url"
     printf '  status:   %s\n' "$http_code"
     printf '  platform: %s %s (asset %s)\n\n' "$OS" "$ARCH" "$ARTIFACT"
@@ -322,12 +365,11 @@ if [ -z "$download_mode" ] && ! { command -v git >/dev/null 2>&1 && command -v c
         ;;
     esac
     printf '\nOther install options:\n'
-    printf '  npm install -g @jettysoft/aircode\n'
     printf '  brew install jettysoft/aircode/aircode\n'
     if [ -n "$SOURCE_REPO_URL" ]; then
       printf '  build from source (needs git + cargo): %s\n' "$SOURCE_REPO_URL"
     else
-      printf '  build from source by setting AIRCODE_SOURCE_REPO_URL to a repo you can access\n'
+      printf '  build from source by setting AIRX_SOURCE_REPO_URL to a repo you can access\n'
     fi
   } >&2
   err "No installable asset for $ARTIFACT at $VERSION"
@@ -351,7 +393,7 @@ if [ -n "$download_mode" ]; then
     # a throwaway key (scripts/test_install_conversion.sh). Nothing else
     # should set this; the aircode binary has no such override.
     cp "$AIRCODE_INSTALL_SIGNING_PUBLIC_KEY_FILE" "$signing_pub" \
-      || err "Cannot read AIRCODE_INSTALL_SIGNING_PUBLIC_KEY_FILE"
+      || err "Cannot read AIRX_INSTALL_SIGNING_PUBLIC_KEY_FILE"
   else
     # Same key as crates/aircode-app-core/src/update.rs and
     # scripts/release-signing-public.pem. See docs/release-signing.md.
@@ -411,7 +453,7 @@ EOF
     elif [ "$sums_seen" = 0 ]; then
       err "Could not find a trusted SHA-256 checksum for $downloaded_asset in $VERSION"
     elif [ "$signature_seen" = 0 ]; then
-      err "Release $VERSION is not signed by the AirCode release key (no SHA256SUMS.sig); AirCode installs signed releases only"
+      err "Release $VERSION is not signed by the AirX release key (no SHA256SUMS.sig); AirX installs signed releases only"
     fi
     err "Release signature verification failed for $VERSION; refusing to install"
   fi
@@ -443,16 +485,16 @@ elif [ "$download_mode" = "bin" ]; then
   mv "$tmpdir/aircode.download" "$dest_version_dir/$bin_name"
 else
   [ -n "$SOURCE_REPO_URL" ] \
-    || err "No prebuilt asset found for $ARTIFACT in $VERSION, and AIRCODE_SOURCE_REPO_URL is not set"
+    || err "No prebuilt asset found for $ARTIFACT in $VERSION, and AIRX_SOURCE_REPO_URL is not set"
   info "No prebuilt asset found for $ARTIFACT in $VERSION; building from source..."
   command -v git >/dev/null 2>&1 || err "git is required to build from source"
   command -v cargo >/dev/null 2>&1 || err "cargo is required to build from source"
 
   src_dir="$tmpdir/aircode-src"
   git clone --depth 1 --branch "$VERSION" "$SOURCE_REPO_URL" "$src_dir" \
-    || err "Failed to clone aircode source at $VERSION from $SOURCE_REPO_URL"
+    || err "Failed to clone AirX source at $VERSION from $SOURCE_REPO_URL"
   cargo build --release --manifest-path "$src_dir/Cargo.toml" \
-    || err "cargo build failed while building aircode from source"
+    || err "cargo build failed while building AirX from source"
 
   src_bin="$src_dir/target/release/$bin_name"
   [ -f "$src_bin" ] || err "Built binary not found at $src_bin"
@@ -472,36 +514,53 @@ if [ "$IS_TERMUX" = true ] && [ "$IS_WINDOWS" = false ]; then
     if [ -x "$termux_glibc_linker" ]; then
       if command -v patchelf >/dev/null 2>&1; then
         patchelf --set-interpreter "$termux_glibc_linker" "$dest_version_dir/$bin_name" \
-          || err "Failed to patch aircode ELF interpreter for Termux glibc"
+          || err "Failed to patch the AirX ELF interpreter for Termux glibc"
         info "Patched Termux glibc ELF interpreter: $termux_glibc_linker"
       else
-        info "Termux detected: install patchelf with 'pkg install patchelf' and rerun this installer if aircode fails to start."
+        info "Termux detected: install patchelf with 'pkg install patchelf' and rerun this installer if AirX fails to start."
       fi
     else
-      info "Termux detected: install glibc with 'pkg install glibc' if aircode fails due to a missing dynamic linker."
+      info "Termux detected: install glibc with 'pkg install glibc' if AirX fails due to a missing dynamic linker."
     fi
   fi
 fi
 
-if [ "$IS_WINDOWS" = true ]; then
-  cp -f "$dest_version_dir/$bin_name" "$stable_dir/$bin_name"
-  printf '%s\n' "$version" > "$builds_dir/stable-version"
-  cp -f "$stable_dir/$bin_name" "$launcher_path"
-else
-  ln -sfn "$dest_version_dir/$bin_name" "$stable_dir/$bin_name"
-  printf '%s\n' "$version" > "$builds_dir/stable-version"
-  if [ "$IS_TERMUX" = true ]; then
-    rm -f "$launcher_path"
-    cat > "$launcher_path" <<EOF
+# Puts the command at "$1". On Windows it is a copy of the program (a link
+# there needs rights most people do not have).
+write_launcher() {
+  if [ "$IS_WINDOWS" = true ]; then
+    cp -f "$stable_dir/$bin_name" "$1"
+  elif [ "$IS_TERMUX" = true ]; then
+    rm -f "$1"
+    cat > "$1" <<EOF
 #!/usr/bin/env bash
 unset LD_PRELOAD
 exec "$stable_dir/$bin_name" "\$@"
 EOF
-    chmod +x "$launcher_path"
+    chmod +x "$1"
   else
-    ln -sfn "$stable_dir/$bin_name" "$launcher_path"
+    ln -sfn "$stable_dir/$bin_name" "$1"
   fi
+}
+
+if [ "$IS_WINDOWS" = true ]; then
+  cp -f "$dest_version_dir/$bin_name" "$stable_dir/$bin_name"
+else
+  ln -sfn "$dest_version_dir/$bin_name" "$stable_dir/$bin_name"
 fi
+printf '%s\n' "$version" > "$builds_dir/stable-version"
+write_launcher "$launcher_path"
+# The second name, and the old one where it was there. The install is good
+# without them, so a name that cannot be written (on Windows, while a copy of
+# it is running) is said and does not stop the install.
+for extra_launcher in "$alias_launcher_path" "$old_launcher_path"; do
+  if [ "$extra_launcher" = "$old_launcher_path" ] && [ "$had_old_launcher" != true ]; then
+    continue
+  fi
+  if ! write_launcher "$extra_launcher" 2>/dev/null; then
+    info "Could not update $extra_launcher; use $launcher_path."
+  fi
+done
 
 if [ "$(uname -s)" = "Darwin" ]; then
   xattr -d com.apple.quarantine "$dest_version_dir/$bin_name" 2>/dev/null || true
@@ -529,7 +588,7 @@ if [ "${AIRCODE_SKIP_SERVER_RELOAD:-}" != "1" ]; then
   [ -x "$reload_bin" ] || reload_bin="$stable_dir/$bin_name"
   if [ -x "$reload_bin" ]; then
     if "$reload_bin" server reload </dev/null >/dev/null 2>&1; then
-      info "Reloaded the running aircode server onto $VERSION (if one was active)."
+      info "Reloaded the running AirX server onto $VERSION (if one was active)."
     fi
   fi
 fi
@@ -581,20 +640,20 @@ AIRCODE_PS_BROADCAST_EOF
   fi
 
   echo ""
-  info "✅ aircode $VERSION installed successfully!"
+  info "✅ AirX $VERSION installed successfully!"
   echo ""
   if [ "$win_path_persisted" = true ]; then
-    info "Added $win_install_dir to your user PATH. New terminals will find aircode automatically."
+    info "Added $win_install_dir to your user PATH. New terminals will find airx automatically."
   fi
-  if command -v aircode >/dev/null 2>&1; then
-    info "Run 'aircode' to get started."
+  if command -v airx >/dev/null 2>&1; then
+    info "Run 'airx' to get started."
   else
-    echo "  To start using aircode in THIS terminal right now, run:"
+    echo "  To start using AirX in THIS terminal right now, run:"
     echo ""
-    printf '    \033[1;32mexport PATH="%s:$PATH" && aircode\033[0m\n' "$INSTALL_DIR"
+    printf '    \033[1;32mexport PATH="%s:$PATH" && airx\033[0m\n' "$INSTALL_DIR"
     if [ "$win_path_persisted" != true ]; then
       echo ""
-      echo "  To add aircode to PATH permanently (PowerShell):"
+      echo "  To add airx to PATH permanently (PowerShell):"
       echo ""
       printf '    \033[1;32m[Environment]::SetEnvironmentVariable("Path", "%s;" + [Environment]::GetEnvironmentVariable("Path", "User"), "User")\033[0m\n' "$win_install_dir"
     fi
@@ -673,25 +732,25 @@ else
   fi
 
   echo ""
-  info "✅ aircode $VERSION installed successfully!"
+  info "✅ AirX $VERSION installed successfully!"
   echo ""
 
   if [ "$(uname -s)" = "Darwin" ]; then
     if [ "$hotkey_setup_ready" = true ]; then
-      info "Global hotkey ready: Cmd+; launches a new aircode from anywhere, system-wide"
+      info "Global hotkey ready: Cmd+; opens AirX from anywhere, system-wide"
     else
-      info "Tip: run 'aircode setup-hotkey' so Cmd+; launches aircode system-wide on macOS"
+      info "Tip: run 'airx setup-hotkey' so Cmd+; opens AirX system-wide on macOS"
     fi
   fi
 
-  if command -v aircode >/dev/null 2>&1; then
-    info "Run 'aircode' to get started."
+  if command -v airx >/dev/null 2>&1; then
+    info "Run 'airx' to get started."
   else
-    echo "  To start using aircode right now, run:"
+    echo "  To start using AirX right now, run:"
     echo ""
-    printf '    \033[1;32mexport PATH="%s:\$PATH" && aircode\033[0m\n' "$INSTALL_DIR"
+    printf '    \033[1;32mexport PATH="%s:\$PATH" && airx\033[0m\n' "$INSTALL_DIR"
     echo ""
-    echo "  Future terminal sessions will have aircode on PATH automatically."
+    echo "  Future terminal sessions will have airx on PATH automatically."
   fi
 fi
 

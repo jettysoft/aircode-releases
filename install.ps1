@@ -2,7 +2,8 @@
 .SYNOPSIS
     Install aircode on Windows.
 .DESCRIPTION
-    Downloads the latest aircode release and installs it to %LOCALAPPDATA%\aircode\bin.
+    Downloads the latest AirX release and installs it to %LOCALAPPDATA%\airx\bin
+    (%LOCALAPPDATA%\aircode\bin where an install from before the rename has that folder).
 
     One-liner install:
       irm https://raw.githubusercontent.com/jettysoft/aircode-releases/main/install.ps1 | iex
@@ -10,7 +11,7 @@
     Or download and run (allows parameters):
       & ([scriptblock]::Create((irm https://raw.githubusercontent.com/jettysoft/aircode-releases/main/install.ps1)))
 .PARAMETER InstallDir
-    Override the installation directory (default: $env:LOCALAPPDATA\aircode\bin)
+    Override the installation directory (default: $env:LOCALAPPDATA\airx\bin)
 .PARAMETER Version
     Override the version tag to install. Required when using a local artifact path.
 .PARAMETER ArtifactExePath
@@ -48,6 +49,17 @@ if ($PSVersionTable.PSVersion.Major -lt 5) {
     exit 1
 }
 
+# The settings are named AIRX_... Each is read here under the name it had
+# before the rename to AirX, AIRCODE_..., which still works; that older name
+# wins when both are set, as it does in the program itself.
+foreach ($airxSetting in @("HOME", "RELEASE_METADATA_BASE", "RELEASE_REPO", "SOURCE_REPO_URL", "SKIP_SERVER_RELOAD", "DISABLE_ENV_BROADCAST")) {
+    $airxNewValue = [Environment]::GetEnvironmentVariable("AIRX_$airxSetting")
+    $airxOldValue = [Environment]::GetEnvironmentVariable("AIRCODE_$airxSetting")
+    if ($airxNewValue -and -not $airxOldValue) {
+        Set-Item -Path "Env:AIRCODE_$airxSetting" -Value $airxNewValue
+    }
+}
+
 $Repo = if ($env:AIRCODE_RELEASE_REPO) { $env:AIRCODE_RELEASE_REPO } else { "jettysoft/aircode-releases" }
 $ReleaseMetadataBase = if ($env:AIRCODE_RELEASE_METADATA_BASE) {
     $env:AIRCODE_RELEASE_METADATA_BASE.TrimEnd('/')
@@ -60,18 +72,28 @@ $SourceRepo = if ($env:AIRCODE_SOURCE_REPO_URL) {
     ""
 }
 
+# AirX's own folder inside $Parent: the folder named $OldName where an install
+# from before the rename already has it, else the folder named $NewName. A new
+# install never creates the old folder: its presence is what tells the program
+# that this is an install from before the rename.
+function Get-AirXFolderIn([string]$Parent, [string]$NewName, [string]$OldName) {
+    $before = Join-Path $Parent $OldName
+    if (Test-Path -LiteralPath $before -PathType Container) { return $before }
+    return (Join-Path $Parent $NewName)
+}
+
 if (-not $InstallDir) {
     $localAppData = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData) }
     if (-not $localAppData -and $env:USERPROFILE) { $localAppData = Join-Path $env:USERPROFILE "AppData\Local" }
-    $InstallDir = Join-Path $localAppData "aircode\bin"
+    $InstallDir = Join-Path (Get-AirXFolderIn $localAppData "airx" "aircode") "bin"
 }
 
 $AirCodeHome = if ($env:AIRCODE_HOME) {
     $env:AIRCODE_HOME
 } elseif ($env:USERPROFILE) {
-    Join-Path $env:USERPROFILE ".aircode"
+    Get-AirXFolderIn $env:USERPROFILE ".airx" ".aircode"
 } else {
-    Join-Path ([Environment]::GetFolderPath("UserProfile")) ".aircode"
+    Get-AirXFolderIn ([Environment]::GetFolderPath("UserProfile")) ".airx" ".aircode"
 }
 
 $HotkeyDir = Join-Path $AirCodeHome "hotkey"
@@ -242,7 +264,7 @@ function Get-AirCodeLocalAppDataDir {
 }
 
 function Get-DefaultAirCodeInstallDir {
-    return (Join-Path (Get-AirCodeLocalAppDataDir) "aircode\bin")
+    return (Join-Path (Get-AirXFolderIn (Get-AirCodeLocalAppDataDir) "airx" "aircode") "bin")
 }
 
 function ConvertTo-AirCodePathKey([string]$PathValue) {
@@ -745,7 +767,7 @@ function Assert-AirCodeBinaryCandidate {
 
     $reportedVersion = Get-AirCodeVersionFromBinary $BinaryPath
     if (-not $reportedVersion) {
-        Write-Err "Downloaded aircode binary could not run '--version'. It may be corrupt, quarantined by antivirus, or built for the wrong architecture."
+        Write-Err "Downloaded AirX binary could not run '--version'. It may be corrupt, quarantined by antivirus, or built for the wrong architecture."
     }
 
     $expectedNumber = $ExpectedVersion.TrimStart('v')
@@ -753,7 +775,7 @@ function Assert-AirCodeBinaryCandidate {
         Write-Err "Downloaded binary reports $reportedVersion, but the installer requested $ExpectedVersion"
     }
 
-    Write-Info "Validated aircode binary: $reportedVersion"
+    Write-Info "Validated AirX binary: $reportedVersion"
     return $reportedVersion
 }
 
@@ -877,7 +899,7 @@ function Install-AirCodeHotkey([string]$AirCodeExePath) {
 
     if ($env:AIRCODE_WINDOWS_SETUP_SKIP_EXTERNALS -eq "1") {
         Set-Content -Path (Join-Path $HotkeyDir "aircode-hotkey-shortcut.ps1") -Value $shortcutScript -Encoding UTF8
-        Write-Info "Configured Alt+; and the Copilot key to launch aircode"
+        Write-Info "Configured Alt+; and the Copilot key to launch AirX"
         return $true
     }
 
@@ -896,7 +918,7 @@ function Install-AirCodeHotkey([string]$AirCodeExePath) {
         }
     }
 
-    Write-Info "Configured Alt+; and the Copilot key to launch aircode"
+    Write-Info "Configured Alt+; and the Copilot key to launch AirX"
     return $true
 }
 function Resolve-AirCodeWindowsArtifact([string[]]$ArchitectureCandidates) {
@@ -947,7 +969,7 @@ if (-not $Version) {
     if ($ResolvedArtifactExePath) {
         $Version = Get-AirCodeVersionFromBinary $ResolvedArtifactExePath
         if (-not $Version) {
-            Write-Err "Could not detect a aircode version from '$ResolvedArtifactExePath'. Pass -Version explicitly if this is a trusted local build."
+            Write-Err "Could not detect an AirX version from '$ResolvedArtifactExePath'. Pass -Version explicitly if this is a trusted local build."
         }
         Write-Info "Detected local artifact version: $Version"
     } elseif ($ResolvedArtifactTgzPath) {
@@ -963,7 +985,7 @@ if (-not $Version) { Write-Err "Failed to determine latest version" }
 $VersionNum = $Version.TrimStart('v')
 $DownloadBases = Get-AirCodeReleaseDownloadBases $Version
 
-$BuildsDir = Join-Path (Get-AirCodeLocalAppDataDir) "aircode\builds"
+$BuildsDir = Join-Path (Get-AirXFolderIn (Get-AirCodeLocalAppDataDir) "airx" "aircode") "builds"
 $StableDir = Join-Path $BuildsDir "stable"
 $VersionDir = Join-Path $BuildsDir "versions\$VersionNum"
 $LauncherPath = Join-Path $InstallDir "aircode.exe"
@@ -975,12 +997,12 @@ if (Test-Path $LauncherPath) {
 
 if ($Existing) {
     if ($Existing -match [regex]::Escape($VersionNum)) {
-        Write-Info "aircode $Version is already installed - reinstalling"
+        Write-Info "AirX $Version is already installed - reinstalling"
     } else {
-        Write-Info "Updating aircode $Existing -> $Version"
+        Write-Info "Updating AirX: $Existing -> $Version"
     }
 } else {
-    Write-Info "Installing aircode $Version"
+    Write-Info "Installing AirX $Version"
 }
 Write-Info "  launcher: $LauncherPath"
 
@@ -1072,7 +1094,7 @@ if ($DownloadMode -eq "tar") {
         Write-Err "Failed to clone $SourceRepo at $Version (exit code: $($gitCloneResult.ExitCode))"
     }
 
-    Write-Info "Building aircode from source (this can take several minutes)..."
+    Write-Info "Building AirX from source (this can take several minutes)..."
     $cargoResult = Invoke-ProcessWithTimeout -FilePath "cargo" -ArgumentList @(
         "build", "--release", "--locked", "-p", "aircode", "--bin", "aircode",
         "--manifest-path", (Join-Path $SrcDir "Cargo.toml")
@@ -1099,6 +1121,17 @@ $StableBin = Join-Path $StableDir "aircode.exe"
 Copy-Item -Path $DestBin -Destination $StableBin -Force
 Set-Content -Path (Join-Path $BuildsDir "stable-version") -Value $VersionNum
 Install-AirCodeLauncher -SourcePath $StableBin -LauncherPath $LauncherPath | Out-Null
+# The command's names since the rename to AirX: airx and airxlite, each a copy
+# placed the same way as aircode.exe, which stays the file the rest of this
+# script works with. The install is good without them, so a name that cannot
+# be written is said and does not stop the install.
+foreach ($extraLauncherName in @("airx.exe", "airxlite.exe")) {
+    try {
+        Install-AirCodeLauncher -SourcePath $StableBin -LauncherPath (Join-Path $InstallDir $extraLauncherName) | Out-Null
+    } catch {
+        Write-Info "Could not update $extraLauncherName; use aircode.exe. $($_.Exception.Message)"
+    }
+}
 } finally {
     Remove-Item -Path $TempDir -Recurse -Force -ErrorAction SilentlyContinue
 }
@@ -1155,7 +1188,7 @@ if ($shouldSetupHotkey) {
 Set-SetupHintsState -AlacrittyConfigured:(Test-AlacrittyInstalled) -HotkeyConfigured:$configuredHotkey
 
 Write-Host ""
-Write-Info "aircode $Version installed successfully!"
+Write-Info "AirX $Version installed successfully!"
 Write-Host ""
 
 if (Test-AlacrittyInstalled) {
@@ -1166,19 +1199,19 @@ if (Test-AlacrittyInstalled) {
 }
 
 if ($configuredHotkey) {
-    Write-Info "Global launch keys ready: Alt+; and the Copilot key open aircode"
+    Write-Info "Global launch keys ready: Alt+; and the Copilot key open AirX"
     Write-Host ""
 } elseif (-not $ConfigureHotkey) {
-    Write-Info "Optional: run 'aircode setup-hotkey' to configure global launch hotkeys and terminal preferences."
+    Write-Info "Optional: run 'airx setup-hotkey' to configure global launch hotkeys and terminal preferences."
     Write-Host ""
 }
 
-if (Get-Command aircode -ErrorAction SilentlyContinue) {
-    Write-Info "Run 'aircode' to get started."
+if (Get-Command airx -ErrorAction SilentlyContinue) {
+    Write-Info "Run 'airx' to get started."
 } else {
     Write-Host "  Open a new terminal window, then run:"
     Write-Host ""
-    Write-Host "    aircode" -ForegroundColor Green
+    Write-Host "    airx" -ForegroundColor Green
 }
 }
 

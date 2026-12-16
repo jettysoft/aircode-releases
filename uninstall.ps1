@@ -2,16 +2,17 @@
 .SYNOPSIS
     Uninstall aircode on Windows.
 .DESCRIPTION
-    Removes the per-user launcher at %LOCALAPPDATA%\aircode\bin\aircode.exe,
+    Removes the per-user launcher at %LOCALAPPDATA%\airx\bin\aircode.exe
+    (%LOCALAPPDATA%\aircode\bin on an install from before the rename),
     installed build binaries, and the aircode launcher directory from the user PATH.
-    By default user data under %USERPROFILE%\.aircode is kept.
+    By default user data under %USERPROFILE%\.airx (or .aircode) is kept.
 
     One-liner uninstall:
       irm https://raw.githubusercontent.com/jettysoft/aircode-releases/main/uninstall.ps1 | iex
 .PARAMETER InstallDir
-    Override the launcher directory (default: $env:LOCALAPPDATA\aircode\bin)
+    Override the launcher directory (default: $env:LOCALAPPDATA\airx\bin)
 .PARAMETER Purge
-    Also delete user data in $env:AIRCODE_HOME or %USERPROFILE%\.aircode.
+    Also delete user data in $env:AIRX_HOME or %USERPROFILE%\.airx (or .aircode).
 .PARAMETER DryRun
     Print what would be removed without deleting anything.
 .PARAMETER Yes
@@ -40,8 +41,18 @@ function Get-AirCodeLocalAppDataDir {
     return (Join-Path ([Environment]::GetFolderPath("UserProfile")) "AppData\Local")
 }
 
+# AirX's own folder inside $Parent: the folder named $OldName where an install
+# from before the rename already has it, else the folder named $NewName. A new
+# install never creates the old folder: its presence is what tells the program
+# that this is an install from before the rename.
+function Get-AirXFolderIn([string]$Parent, [string]$NewName, [string]$OldName) {
+    $before = Join-Path $Parent $OldName
+    if (Test-Path -LiteralPath $before -PathType Container) { return $before }
+    return (Join-Path $Parent $NewName)
+}
+
 function Get-DefaultAirCodeInstallDir {
-    return (Join-Path (Get-AirCodeLocalAppDataDir) "aircode\bin")
+    return (Join-Path (Get-AirXFolderIn (Get-AirCodeLocalAppDataDir) "airx" "aircode") "bin")
 }
 
 function Get-AirCodeRoamingAppDataDir {
@@ -113,7 +124,7 @@ function Test-AirCodeSafePurgePath([string]$PathValue) {
         return $false
     }
 
-    if ($pathKey -eq $rootKey -or $leafName -notmatch '(?i)^\.?aircode(?:[-_ ].*)?$') {
+    if ($pathKey -eq $rootKey -or $leafName -notmatch '(?i)^\.?(?:airx|aircode)(?:[-_ ].*)?$') {
         return $false
     }
 
@@ -149,6 +160,10 @@ function Test-AirCodeManagedExecutablePath([string]$ExecutablePath, [string]$Lau
     $executableDirKey = ConvertTo-AirCodePathKey (Split-Path -Parent $ExecutablePath)
     $executableName = Split-Path -Leaf $ExecutablePath
     if ($launcherDirKey -and $executableDirKey -eq $launcherDirKey -and $executableName -like '.aircode-launcher-old-*.exe') {
+        return $true
+    }
+    # The command's names since the rename to AirX sit beside the launcher.
+    if ($launcherDirKey -and $executableDirKey -eq $launcherDirKey -and (@('airx.exe', 'airxlite.exe') -contains $executableName)) {
         return $true
     }
 
@@ -275,20 +290,36 @@ function Invoke-AirCodeUninstall {
         [switch]$Yes
     )
 
+# The settings are named AIRX_... Each is read here under the name it had
+# before the rename to AirX, AIRCODE_..., which still works; that older name
+# wins when both are set, as it does in the program itself.
+foreach ($airxSetting in @("HOME")) {
+    $airxNewValue = [Environment]::GetEnvironmentVariable("AIRX_$airxSetting")
+    $airxOldValue = [Environment]::GetEnvironmentVariable("AIRCODE_$airxSetting")
+    if ($airxNewValue -and -not $airxOldValue) {
+        Set-Item -Path "Env:AIRCODE_$airxSetting" -Value $airxNewValue
+    }
+}
+
 if (-not $InstallDir) { $InstallDir = Get-DefaultAirCodeInstallDir }
 
-$localAirCodeRoot = Join-Path (Get-AirCodeLocalAppDataDir) "aircode"
+$localAirCodeRoot = Get-AirXFolderIn (Get-AirCodeLocalAppDataDir) "airx" "aircode"
 $launcherPath = Join-Path $InstallDir "aircode.exe"
 $buildsDir = Join-Path $localAirCodeRoot "builds"
 $userDataDir = if ($env:AIRCODE_HOME) {
     $env:AIRCODE_HOME
 } elseif ($env:USERPROFILE) {
-    Join-Path $env:USERPROFILE ".aircode"
+    Get-AirXFolderIn $env:USERPROFILE ".airx" ".aircode"
 } else {
-    Join-Path ([Environment]::GetFolderPath("UserProfile")) ".aircode"
+    Get-AirXFolderIn ([Environment]::GetFolderPath("UserProfile")) ".airx" ".aircode"
 }
 $startupShortcutPath = Get-AirCodeStartupShortcutPath
 $hotkeyArtifactPaths = @(Get-AirCodeHotkeyArtifactPaths -UserDataDir $userDataDir)
+# The command's names since the rename to AirX: copies of the launcher that the
+# installer, or the program at its first start, put beside it.
+$extraLauncherPaths = @(@("airx.exe", "airxlite.exe") |
+    ForEach-Object { Join-Path $InstallDir $_ } |
+    Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
 $launcherBackupPaths = if (Test-Path -LiteralPath $InstallDir) {
     @(Get-ChildItem -LiteralPath $InstallDir -Filter '.aircode-launcher-old-*.exe' -File -Force -ErrorAction SilentlyContinue |
         ForEach-Object { $_.FullName })
@@ -296,11 +327,12 @@ $launcherBackupPaths = if (Test-Path -LiteralPath $InstallDir) {
     @()
 }
 if ($Purge -and -not (Test-AirCodeSafePurgePath $userDataDir)) {
-    Write-Err "Refusing to purge unsafe AIRCODE_HOME path '$userDataDir'. Use a dedicated .aircode or aircode-* directory."
+    Write-Err "Refusing to purge unsafe AIRX_HOME path '$userDataDir'. Use a dedicated .airx or airx-* directory."
 }
 
 $targets = @()
 if (Test-Path -LiteralPath $launcherPath) { $targets += "$launcherPath (launcher)" }
+foreach ($path in $extraLauncherPaths) { $targets += "$path (command)" }
 foreach ($path in $launcherBackupPaths) { $targets += "$path (previous live-upgrade launcher)" }
 if (Test-Path -LiteralPath $buildsDir) { $targets += "$buildsDir (installed binaries)" }
 if (Test-Path -LiteralPath $startupShortcutPath) { $targets += "$startupShortcutPath (launch-hotkey startup shortcut)" }
@@ -315,7 +347,7 @@ if ($userPathPreview.RemovedManagedEntries -gt 0) {
 }
 
 if ($targets.Count -eq 0) {
-    Write-Info "Nothing to uninstall: no aircode installation found."
+    Write-Info "Nothing to uninstall: no AirX installation found."
     return 0
 }
 
@@ -339,7 +371,7 @@ if (-not $Yes) {
 }
 
 try {
-    $managedProcessIds = @(Get-CimInstance Win32_Process -Filter "Name = 'aircode.exe'" -ErrorAction SilentlyContinue |
+    $managedProcessIds = @(Get-CimInstance Win32_Process -Filter "Name = 'aircode.exe' OR Name = 'airx.exe' OR Name = 'airxlite.exe'" -ErrorAction SilentlyContinue |
         Where-Object { Test-AirCodeManagedExecutablePath -ExecutablePath $_.ExecutablePath -LauncherPath $launcherPath -BuildsDir $buildsDir } |
         ForEach-Object { $_.ProcessId })
     foreach ($processId in $managedProcessIds) {
@@ -375,6 +407,13 @@ if (Test-Path -LiteralPath $launcherPath) {
     Write-Info "Removed $launcherPath"
 }
 
+foreach ($path in $extraLauncherPaths) {
+    if (Test-Path -LiteralPath $path) {
+        Remove-Item -LiteralPath $path -Force
+        Write-Info "Removed $path"
+    }
+}
+
 foreach ($path in $launcherBackupPaths) {
     if (Test-Path -LiteralPath $path) {
         Remove-Item -LiteralPath $path -Force
@@ -400,10 +439,10 @@ if ($Purge) {
 
 $pathUpdate = Remove-AirCodeUserPath -InstallDir $InstallDir
 if ($pathUpdate.Changed) {
-    Write-Info "Removed $($pathUpdate.RemovedManagedEntries) aircode entr$(if ($pathUpdate.RemovedManagedEntries -eq 1) { 'y' } else { 'ies' }) from user PATH"
+    Write-Info "Removed $($pathUpdate.RemovedManagedEntries) AirX entr$(if ($pathUpdate.RemovedManagedEntries -eq 1) { 'y' } else { 'ies' }) from user PATH"
 }
 
-Write-Info "aircode uninstalled."
+Write-Info "AirX uninstalled."
 Write-Info "Reinstall with: irm https://raw.githubusercontent.com/jettysoft/aircode-releases/main/install.ps1 | iex"
 
 
