@@ -1027,7 +1027,15 @@ if ($ResolvedArtifactExePath) {
     Copy-Item -Path $ResolvedArtifactTgzPath -Destination $DownloadPath -Force
     $DownloadMode = "tar"
 } else {
+    # The same download has two names. In the AirX release repository it is
+    # named for AirX (airx-<platform>.tar.gz); in the first repository, where
+    # copies from before AirX had its own organisation look, it keeps the
+    # earlier name. The bytes are the same, and so is the program inside the
+    # archive ($Artifact.exe). Whichever name downloads is the name looked up
+    # in that repository's SHA256SUMS.
+    $AirXArtifact = "airx-" + ($Artifact -replace '^aircode-', '')
     foreach ($candidate in @(
+        @{ Name = "$AirXArtifact.tar.gz"; Mode = "tar" },
         @{ Name = "$Artifact.exe"; Mode = "bin" },
         @{ Name = "$Artifact.tar.gz"; Mode = "tar" }
     )) {
@@ -1045,9 +1053,9 @@ if ($ResolvedArtifactExePath) {
 }
 
 if (-not $ResolvedArtifactExePath -and -not $ResolvedArtifactTgzPath -and $DownloadMode) {
-    $downloadedAssetName = if ($DownloadMode -eq "bin") { "$Artifact.exe" } else { "$Artifact.tar.gz" }
-    $expectedSha256 = Get-ReleaseChecksum -ReleaseTag $Version -AssetName $downloadedAssetName
-    Assert-AirCodeFileChecksum -FilePath $DownloadPath -ExpectedSha256 $expectedSha256 -AssetName $downloadedAssetName | Out-Null
+    # $DownloadedAssetName is the name that downloaded (set in the loop above).
+    $expectedSha256 = Get-ReleaseChecksum -ReleaseTag $Version -AssetName $DownloadedAssetName
+    Assert-AirCodeFileChecksum -FilePath $DownloadPath -ExpectedSha256 $expectedSha256 -AssetName $DownloadedAssetName | Out-Null
 }
 
 $DestBin = Join-Path $VersionDir "aircode.exe"

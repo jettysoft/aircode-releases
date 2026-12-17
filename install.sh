@@ -311,7 +311,14 @@ fi
 DOWNLOAD_BASES=$(printf '%s\n%s\n' "$DOWNLOAD_BASES" "$GITHUB_RELEASE_BASE" |
   awk '/^https:\/\/[^[:space:]]+$/ && !seen[$0]++')
 
-for candidate in "$ARTIFACT.tar.gz" "$ARTIFACT$EXE"; do
+# The same download has two names. In the AirX release repository it is named
+# for AirX (airx-<platform>.tar.gz); in the first repository, where copies
+# from before AirX had its own organisation look, it keeps the earlier name
+# (aircode-<platform>.tar.gz). The bytes are the same, and so is the program
+# inside the archive, which is found under $ARTIFACT either way. Whichever
+# name downloads is the name looked up in that repository's signed SHA256SUMS.
+AIRX_ARTIFACT="airx-${ARTIFACT#aircode-}"
+for candidate in "$AIRX_ARTIFACT.tar.gz" "$ARTIFACT.tar.gz" "$ARTIFACT$EXE"; do
   while IFS= read -r base; do
     [ -n "$base" ] || continue
     if curl -fsSL --retry 2 --connect-timeout 10 \
@@ -338,7 +345,12 @@ if [ -z "$download_mode" ] && ! { command -v git >/dev/null 2>&1 && command -v c
   # No asset, and no toolchain to fall back to a source build. Refuse here
   # rather than continuing into the install stage with an empty payload, which
   # produced a launcher pointing at a binary that was never fetched.
-  probe_url="${GITHUB_RELEASE_BASE%/}/$ARTIFACT.tar.gz"
+  # Report the name this repository uses: the AirX one in the AirX
+  # repository, the earlier one elsewhere.
+  case "$REPO" in
+    [Aa][Ii][Rr][Xx][Ll][Ii][Tt][Ee]/*) probe_url="${GITHUB_RELEASE_BASE%/}/$AIRX_ARTIFACT.tar.gz" ;;
+    *) probe_url="${GITHUB_RELEASE_BASE%/}/$ARTIFACT.tar.gz" ;;
+  esac
   # No -f here on purpose: -f makes curl exit non-zero on 404, which would
   # trigger the fallback and concatenate into a nonsense code like "404000".
   http_code=$(curl -sSIL -o /dev/null -w '%{http_code}' "$probe_url" 2>/dev/null || true)
