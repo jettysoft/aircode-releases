@@ -208,26 +208,176 @@ function Get-AirCodeSha256FromManifest {
     return $null
 }
 
-function Get-ReleaseChecksum([string]$ReleaseTag, [string]$AssetName) {
-    $lastError = $null
-    $checksumUrls = @("https://github.com/$Repo/releases/download/$ReleaseTag/SHA256SUMS")
-    if ($ReleaseMetadataBase) {
-        $checksumUrls += "$ReleaseMetadataBase/$ReleaseTag/SHA256SUMS"
-    }
-    foreach ($checksumUrl in $checksumUrls) {
-        try {
-            $response = Invoke-WebRequest -UseBasicParsing -Uri $checksumUrl
-            $expected = Get-AirCodeSha256FromManifest -ManifestText (ConvertFrom-AirCodeWebContent -Content $response.Content) -AssetName $AssetName
-            if ($expected) { return $expected }
-        } catch {
-            $lastError = $_
+# The AirX release key. A release is installed only when its SHA256SUMS carries
+# a signature by this key (SHA256SUMS.sig, RSA PKCS#1 v1.5 over SHA-256, what
+# `openssl dgst -sha256 -sign` produces), as in install.sh and in the program's
+# own updater. The sums come from the same host as the download, so on their
+# own they only prove the download was not corrupted; the signature proves the
+# release owner published them. Same key as scripts/release-signing-public.pem
+# (docs/release-signing.md).
+$AirCodeReleaseSigningPublicKeyPem = @"
+-----BEGIN PUBLIC KEY-----
+MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAzS08yhjTG/29iUor7FHs
+GzS3ZG6uMDLyN53Bge6KkVteIDoLoM+RU8TcV7P9Twg9u2eBM2wkYGkyLmSDk186
+PrqWcq+QC7tkA/nQV1a7hgQrxK9P6nAMHxCvWb3LfTQOD2BzM79JiGHZKc8QitN0
+s6HRWEAHQAkzx4u0wVlAA9s2ySs9Sjr/2zRIRixHu/Sk1PDoqJE0gp+h+R2WYNVT
+N44LzSHfKagcbajF7Rp7D7HWoGb1JmWYG44z9Use8Hjw2O7+CzMb3LjCQJaJL6YH
+hGx9xndkjoPsLS81js7rRd6IENZjcPC6qiRU6pGkdq3URQIpxEr8IMP9h3esnU95
+RwtNbv4kQy+8tMByscGhViYtFfGAcVPFbdSUvcZPkFXCCyexQpdRxJYiyivumY4g
+AU9CpabqEQ/9vgufDF2KoYD8Rj5rVh8KxSH3/GlhVB3XFmlUirneaBdBCING2klR
+xN0cyMzIaIx2h46LS0FE2GfhcLK7KHDzQfrynNc3fBt5AgMBAAE=
+-----END PUBLIC KEY-----
+"@
+
+# One DER element header at $Pos: checks its tag, returns its length and moves
+# $Pos to the start of its contents.
+function Read-AirCodeDerHeader([byte[]]$Der, [ref]$Pos, [int]$Tag) {
+    if ($Pos.Value -ge $Der.Length -or [int]$Der[$Pos.Value] -ne $Tag) { throw "unexpected DER element" }
+    $Pos.Value++
+    if ($Pos.Value -ge $Der.Length) { throw "DER ends early" }
+    $length = [int]$Der[$Pos.Value]
+    $Pos.Value++
+    if ($length -band 0x80) {
+        $count = $length -band 0x7f
+        if ($count -lt 1 -or $count -gt 3) { throw "unsupported DER length" }
+        $length = 0
+        for ($i = 0; $i -lt $count; $i++) {
+            if ($Pos.Value -ge $Der.Length) { throw "DER ends early" }
+            $length = ($length -shl 8) -bor [int]$Der[$Pos.Value]
+            $Pos.Value++
         }
     }
+    if ($Pos.Value + $length -gt $Der.Length) { throw "DER length past the end" }
+    return $length
+}
 
-    if ($lastError) {
-        Write-Err "Could not download SHA256SUMS for $ReleaseTag. Refusing to install an unverified download: $lastError"
+# A DER INTEGER at $Pos as big-endian bytes without the sign byte.
+function Read-AirCodeDerInteger([byte[]]$Der, [ref]$Pos) {
+    $length = Read-AirCodeDerHeader $Der $Pos 0x02
+    $start = $Pos.Value
+    $Pos.Value += $length
+    while ($length -gt 1 -and $Der[$start] -eq 0) { $start++; $length-- }
+    $bytes = New-Object byte[] $length
+    [Array]::Copy($Der, $start, $bytes, 0, $length)
+    return ,$bytes
+}
+
+# An RSA public key from a PEM "PUBLIC KEY" (SubjectPublicKeyInfo). Read by
+# hand because Windows PowerShell 5.1 has no PEM import.
+function New-AirCodeRsaFromPublicKeyPem([string]$Pem) {
+    $body = ($Pem -replace '-----(BEGIN|END) PUBLIC KEY-----', '') -replace '\s', ''
+    $der = [Convert]::FromBase64String($body)
+    $pos = 0
+    [void](Read-AirCodeDerHeader $der ([ref]$pos) 0x30)
+    $algorithmLength = Read-AirCodeDerHeader $der ([ref]$pos) 0x30
+    $algorithmEnd = $pos + $algorithmLength
+    $oidLength = Read-AirCodeDerHeader $der ([ref]$pos) 0x06
+    # 1.2.840.113549.1.1.1, rsaEncryption
+    if ([BitConverter]::ToString($der, $pos, $oidLength) -ne '2A-86-48-86-F7-0D-01-01-01') { throw "not an RSA key" }
+    $pos = $algorithmEnd
+    [void](Read-AirCodeDerHeader $der ([ref]$pos) 0x03)
+    if ($der[$pos] -ne 0) { throw "unexpected BIT STRING padding" }
+    $pos++
+    [void](Read-AirCodeDerHeader $der ([ref]$pos) 0x30)
+    $parameters = New-Object System.Security.Cryptography.RSAParameters
+    $parameters.Modulus = Read-AirCodeDerInteger $der ([ref]$pos)
+    $parameters.Exponent = Read-AirCodeDerInteger $der ([ref]$pos)
+    $rsa = [System.Security.Cryptography.RSA]::Create()
+    $rsa.ImportParameters($parameters)
+    return $rsa
+}
+
+# Does $SignaturePath hold a signature of $SumsPath's exact bytes by the key in
+# $PublicKeyPem? Anything that cannot be read or checked is a no.
+function Test-AirCodeReleaseSignature([string]$SumsPath, [string]$SignaturePath, [string]$PublicKeyPem) {
+    try {
+        $rsa = New-AirCodeRsaFromPublicKeyPem $PublicKeyPem
+        $data = [System.IO.File]::ReadAllBytes($SumsPath)
+        $signature = [System.IO.File]::ReadAllBytes($SignaturePath)
+        if ($data.Length -eq 0 -or $signature.Length -eq 0) { return $false }
+        return [bool]$rsa.VerifyData(
+            $data,
+            $signature,
+            [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+            [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+    } catch {
+        return $false
     }
-    Write-Err "SHA256SUMS for $ReleaseTag does not list $AssetName"
+}
+
+# The checksum of $AssetName in $ReleaseTag, taken only from a SHA256SUMS whose
+# signature by the release key checks out. The sums and the signature come from
+# the same base, and the signature is checked on the file's exact bytes.
+function Get-ReleaseChecksum([string]$ReleaseTag, [string]$AssetName) {
+    $publicKeyPem = $AirCodeReleaseSigningPublicKeyPem
+    if ($env:AIRCODE_INSTALL_SIGNING_PUBLIC_KEY_FILE) {
+        # Test-only, as in install.sh: the installer tests sign their stand-in
+        # release with a throwaway key. Nothing else should set this.
+        $publicKeyPem = [System.IO.File]::ReadAllText($env:AIRCODE_INSTALL_SIGNING_PUBLIC_KEY_FILE)
+    }
+    $bases = @("https://github.com/$Repo/releases/download/$ReleaseTag")
+    if ($ReleaseMetadataBase) {
+        $bases += "$ReleaseMetadataBase/$ReleaseTag"
+    }
+    $work = Join-Path ([System.IO.Path]::GetTempPath()) ("airx-sums-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $work -Force | Out-Null
+    $listSeen = $false
+    $sumsSeen = $false
+    $signatureSeen = $false
+    $signatureFailed = $false
+    $lastError = $null
+    try {
+        foreach ($base in $bases) {
+            $sumsPath = Join-Path $work "SHA256SUMS"
+            $signaturePath = Join-Path $work "SHA256SUMS.sig"
+            Remove-Item -LiteralPath $sumsPath, $signaturePath -Force -ErrorAction SilentlyContinue
+            try {
+                Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS" -OutFile $sumsPath
+            } catch {
+                $lastError = $_
+                continue
+            }
+            $sumsText = [System.IO.File]::ReadAllText($sumsPath)
+            if (-not $sumsText) { continue }
+            $listSeen = $true
+            # An HTML page or a list without this file is not this base's answer.
+            $expected = Get-AirCodeSha256FromManifest -ManifestText $sumsText -AssetName $AssetName
+            if (-not $expected) { continue }
+            $sumsSeen = $true
+            try {
+                Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS.sig" -OutFile $signaturePath
+            } catch {
+                $lastError = $_
+                continue
+            }
+            if (-not (Test-Path -LiteralPath $signaturePath) -or (Get-Item -LiteralPath $signaturePath).Length -eq 0) { continue }
+            $signatureSeen = $true
+            if (Test-AirCodeReleaseSignature -SumsPath $sumsPath -SignaturePath $signaturePath -PublicKeyPem $publicKeyPem) {
+                Write-Info "Verified release signature: SHA256SUMS for $ReleaseTag"
+                return $expected
+            }
+            $signatureFailed = $true
+        }
+    } finally {
+        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    if ($signatureFailed) {
+        Write-Err "Release signature verification failed for $ReleaseTag; refusing to install"
+    }
+    if (-not $sumsSeen) {
+        if ($listSeen) {
+            Write-Err "SHA256SUMS for $ReleaseTag does not list $AssetName"
+        }
+        if ($lastError) {
+            Write-Err "Could not download SHA256SUMS for $ReleaseTag. Refusing to install an unverified download: $lastError"
+        }
+        Write-Err "SHA256SUMS for $ReleaseTag does not list $AssetName"
+    }
+    if (-not $signatureSeen) {
+        Write-Err "Release $ReleaseTag is not signed by the AirX release key (no SHA256SUMS.sig); AirX installs signed releases only"
+    }
+    Write-Err "Release signature verification failed for $ReleaseTag; refusing to install"
 }
 
 function Assert-AirCodeFileChecksum([string]$FilePath, [string]$ExpectedSha256, [string]$AssetName) {

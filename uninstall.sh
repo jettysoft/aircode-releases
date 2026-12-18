@@ -140,6 +140,22 @@ if [ -f "$SELFDEV_WRAPPER" ] && grep -q "aircode" "$SELFDEV_WRAPPER" 2>/dev/null
   TARGETS+=("$SELFDEV_WRAPPER (selfdev wrapper)")
 fi
 
+# The launch shortcut's helper on macOS: a LaunchAgent that runs the program
+# from the build store, so it goes with it (it would otherwise keep starting a
+# program that is no longer there). Only AirX's own helper is touched, the one
+# that runs the shortcut listener; com.jcode.hotkey is its name from before the
+# rename to AirCode.
+HOTKEY_AGENTS=()
+if [ "$OS" = "Darwin" ]; then
+  for label in com.aircode.hotkey com.jcode.hotkey; do
+    agent="$HOME/Library/LaunchAgents/$label.plist"
+    if [ -f "$agent" ] && grep -q -- '--listen-macos-hotkey' "$agent" 2>/dev/null; then
+      HOTKEY_AGENTS+=("$agent")
+      TARGETS+=("$agent (launch shortcut helper)")
+    fi
+  done
+fi
+
 if [ ${#TARGETS[@]} -eq 0 ]; then
   info "Nothing to uninstall: no AirX installation found."
   exit 0
@@ -188,6 +204,10 @@ remove() {
   fi
 }
 
+for agent in ${HOTKEY_AGENTS[@]+"${HOTKEY_AGENTS[@]}"}; do
+  launchctl unload "$agent" >/dev/null 2>&1 || true
+  remove "$agent"
+done
 for launcher in ${LAUNCHERS[@]+"${LAUNCHERS[@]}"}; do
   remove "$launcher"
 done
@@ -235,6 +255,17 @@ case "$OS" in
     fi
     ;;
 esac
+
+# On Linux the launch shortcuts live in the desktop's own keyboard settings,
+# which this script does not edit.
+if [ "$OS" = "Linux" ]; then
+  for airx_home in ${AIRX_HOMES[@]+"${AIRX_HOMES[@]}"}; do
+    if [ -d "$airx_home/hotkey" ]; then
+      warn "Launch shortcuts you set up for AirX stay in your desktop's keyboard settings; remove the entries named aircode there."
+      break
+    fi
+  done
+fi
 
 info "AirX uninstalled."
 if [ "$PURGE" = false ]; then
