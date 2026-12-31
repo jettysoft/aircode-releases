@@ -1,10 +1,11 @@
 <#
 .SYNOPSIS
-    Uninstall aircode on Windows.
+    Uninstall AirX CLI on Windows.
 .DESCRIPTION
-    Removes the per-user launcher at %LOCALAPPDATA%\airx\bin\aircode.exe
-    (%LOCALAPPDATA%\aircode\bin on an install from before the rename),
-    installed build binaries, and the aircode launcher directory from the user PATH.
+    Removes the AirX commands in %LOCALAPPDATA%\airx\bin (%LOCALAPPDATA%\aircode\bin
+    on an install from before the rename): airx.exe, airxlite.exe and aircode.exe,
+    the command's name before the rename. Also removes the installed build
+    binaries and the commands' folder from the user PATH.
     By default user data under %USERPROFILE%\.airx (or .aircode) is kept.
 
     One-liner uninstall:
@@ -421,7 +422,11 @@ foreach ($path in $launcherBackupPaths) {
     }
 }
 
-if (Test-Path -LiteralPath $InstallDir) {
+# The commands' folder goes only when nothing else is in it. Remove-Item on a
+# folder that still holds files asks whether to delete them all, and its
+# default answer is yes: other programs in a shared -InstallDir would go too.
+if ((Test-Path -LiteralPath $InstallDir -PathType Container) -and
+    -not (Get-ChildItem -LiteralPath $InstallDir -Force -ErrorAction SilentlyContinue | Select-Object -First 1)) {
     try { Remove-Item -LiteralPath $InstallDir -Force -ErrorAction SilentlyContinue } catch {}
 }
 

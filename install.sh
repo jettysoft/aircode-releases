@@ -80,32 +80,9 @@ valid_conversion_id() {
     grep -Eiq '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
 }
 
-telemetry_value() {
-  printf '%s' "$1" | tr -cd '[:alnum:]_. -' | cut -c1-100
-}
-
-report_install_funnel() {
-  stage="$1"
-  outcome="$2"
-  failure_stage="${3:-}"
-  [ "${AIRCODE_NO_TELEMETRY:-}" != "1" ] || return 0
-  # The same switch under its name since the rename, which AirX now shows.
-  [ "${AIRX_NO_TELEMETRY:-}" != "1" ] || return 0
-  [ "${DO_NOT_TRACK:-}" != "1" ] || return 0
-  valid_conversion_id || return 0
-
-  payload=$(printf '{"id":"%s","event":"install_funnel","version":"%s","os":"%s","arch":"%s","conversion_id":"%s","stage":"%s","outcome":"%s","source":"installer","install_method":"shell","failure_stage":"%s"}' \
-    "$AIRCODE_INSTALL_CONVERSION_ID" \
-    "$(telemetry_value "$INSTALL_VERSION")" \
-    "$(telemetry_value "$INSTALL_OS")" \
-    "$(telemetry_value "$INSTALL_ARCH")" \
-    "$AIRCODE_INSTALL_CONVERSION_ID" \
-    "$(telemetry_value "$stage")" \
-    "$(telemetry_value "$outcome")" \
-    "$(telemetry_value "$failure_stage")")
-  curl -fsS --max-time 2 -H 'Content-Type: application/json' \
-    --data "$payload" https://telemetry.aircode.sh/v1/event >/dev/null 2>&1 || true
-}
+# The installer sends nothing anywhere about the install. (Until 2026-12 it
+# posted install-progress events to an address of the
+# original project that nobody runs any more.)
 
 persist_install_conversion_id() {
   [ "${AIRCODE_NO_TELEMETRY:-}" != "1" ] || return 0
@@ -125,11 +102,6 @@ install_exit() {
   trap - EXIT
   set +e
   [ -z "$tmpdir" ] || rm -rf "$tmpdir"
-  if [ "$INSTALL_SUCCEEDED" = "1" ] && [ "$status" = "0" ]; then
-    report_install_funnel "installer_finish" "success" ""
-  else
-    report_install_funnel "installer_finish" "failure" "$INSTALL_STAGE"
-  fi
   exit "$status"
 }
 trap install_exit EXIT
@@ -220,8 +192,6 @@ case "$OS" in
     err "Unsupported OS: $OS"
     ;;
 esac
-
-report_install_funnel "installer_start" "success" ""
 
 if [ "$IS_WINDOWS" = true ]; then
   INSTALL_DIR="${AIRCODE_INSTALL_DIR:-$(airx_folder_in "$LOCALAPPDATA" airx aircode)/bin}"
@@ -377,7 +347,7 @@ if [ -z "$download_mode" ] && ! { command -v git >/dev/null 2>&1 && command -v c
         ;;
     esac
     printf '\nOther install options:\n'
-    printf '  brew install jettysoft/aircode/aircode\n'
+    printf '  brew install airxlite/airx/airx\n'
     if [ -n "$SOURCE_REPO_URL" ]; then
       printf '  build from source (needs git + cargo): %s\n' "$SOURCE_REPO_URL"
     else

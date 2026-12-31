@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Install aircode on Windows.
+    Install AirX CLI on Windows.
 .DESCRIPTION
     Downloads the latest AirX release and installs it to %LOCALAPPDATA%\airx\bin
     (%LOCALAPPDATA%\aircode\bin where an install from before the rename has that folder).
@@ -1310,7 +1310,7 @@ $userPathUpdate = Set-AirCodeUserPath -InstallDir $InstallDir
 if ($userPathUpdate.Changed) {
     Write-Info "Updated user PATH with $InstallDir"
     if ($userPathUpdate.RemovedManagedEntries -gt 0 -or $userPathUpdate.RemovedDuplicateEntries -gt 0) {
-        Write-Info "  removed $($userPathUpdate.RemovedManagedEntries) stale aircode PATH entr$(if ($userPathUpdate.RemovedManagedEntries -eq 1) { 'y' } else { 'ies' }) and $($userPathUpdate.RemovedDuplicateEntries) duplicate entr$(if ($userPathUpdate.RemovedDuplicateEntries -eq 1) { 'y' } else { 'ies' })"
+        Write-Info "  removed $($userPathUpdate.RemovedManagedEntries) stale AirX PATH entr$(if ($userPathUpdate.RemovedManagedEntries -eq 1) { 'y' } else { 'ies' }) and $($userPathUpdate.RemovedDuplicateEntries) duplicate entr$(if ($userPathUpdate.RemovedDuplicateEntries -eq 1) { 'y' } else { 'ies' })"
     }
 } else {
     Write-Info "User PATH already contains $InstallDir"
